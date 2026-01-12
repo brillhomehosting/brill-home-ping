@@ -1,0 +1,60 @@
+name: Ping Aiven MySQL
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Install mysql client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mysql-client
+
+      - name: Parse DATABASE_URL
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          python - <<'PY' >> "$GITHUB_ENV"
+          import os
+          from urllib.parse import urlparse
+          url = os.environ["DATABASE_URL"].strip()
+          if url.startswith("jdbc:"):
+            url = url[5:]
+          parsed = urlparse(url)
+          if not parsed.hostname:
+            raise SystemExit("Could not parse DATABASE_URL")
+          host = parsed.hostname
+          port = parsed.port or 3306
+          db = parsed.path.lstrip("/")
+          print(f"DB_HOST={host}")
+          print(f"DB_PORT={port}")
+          print(f"DB_NAME={db}")
+          PY
+
+      - name: Write CA cert
+        env:
+          DATABASE_CA_CERT_B64: ${{ secrets.DATABASE_CA_CERT_B64 }}
+        run: |
+          CERT_PATH="$RUNNER_TEMP/ca.pem"
+          echo "$DATABASE_CA_CERT_B64" | base64 -d > "$CERT_PATH"
+          echo "DB_CA_CERT=$CERT_PATH" >> "$GITHUB_ENV"
+
+      - name: Ping database
+        env:
+          MYSQL_PWD: ${{ secrets.DATABASE_PASSWORD }}
+        run: |
+          mysql --connect-timeout=10 \
+            --ssl-mode=VERIFY_CA \
+            --ssl-ca="$DB_CA_CERT" \
+            -h "$DB_HOST" \
+            -P "$DB_PORT" \
+            -u "${{ secrets.DATABASE_USERNAME }}" \
+            --database "$DB_NAME" \
+            -e "SELECT 1;"
